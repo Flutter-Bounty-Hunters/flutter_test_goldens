@@ -1,3 +1,7 @@
+## 0.2.0
+### Dec 26, 2026
+* ADJUSTMENT: Removed PNG metadata from this package, now using open_golden as the PNG protocol 
+
 ## 0.1.0
 ### Aug 30, 2026
 * FEATURE: Add CLI command to `extract` individual golden images from a scene.
