@@ -31,15 +31,6 @@ class DocsFooter extends StatelessComponent {
           [Component.text('Flutter Bounty Hunters')],
         ),
       ]),
-      p(classes: 'docs-footer-built-with', [
-        Component.text('Built with '),
-        a(
-          href: 'https://jaspr.site',
-          target: Target.blank,
-          attributes: const {'rel': 'noopener noreferrer'},
-          [Component.text('Jaspr')],
-        ),
-      ]),
     ]);
   }
 
@@ -79,25 +70,6 @@ class DocsFooter extends StatelessComponent {
         ]),
       ]),
       css('.docs-footer-separator').styles(opacity: 0.4),
-      css('.docs-footer-built-with', [
-        css('&').styles(
-          margin: Margin.zero,
-          opacity: 0.65,
-          fontSize: 0.75.rem,
-          fontWeight: FontWeight.w600,
-          textTransform: TextTransform.upperCase,
-          letterSpacing: 0.08.em,
-        ),
-        css('a', [
-          css('&').styles(
-            color: ContentColors.primary,
-            textDecoration: TextDecoration.none,
-          ),
-          css('&:hover').styles(
-            textDecoration: TextDecoration(line: TextDecorationLine.underline),
-          ),
-        ]),
-      ]),
     ]),
   ];
 }
