@@ -1,7 +1,6 @@
 ---
 title: Animation
-navOrder: 10
-headerImage: /images/crazy-switch_5-shot.png
+image: /images/crazy-switch_5-shot.png
 ---
 A Timeline is a Golden Scene, which displays a widget at different points in
 time. One use for such a Timeline is to capture individual frames within a widget
