@@ -1,7 +1,6 @@
 ---
 title: Welcome to Flutter Test Goldens
 description: The world's best golden generator for Flutter apps
-layout: layouts/docs_page.jinja
 ---
 Welcome to the documentation website for `flutter_test_goldens`, the best package for
 generating golden tests for Flutter apps.

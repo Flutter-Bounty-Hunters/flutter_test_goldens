@@ -1,7 +1,6 @@
 ---
 title: Single Shot
-navOrder: 10
-headerImage: /images/single_shot_website_header.png
+image: /images/single_shot_website_header.png
 ---
 A "single shot" is a gallery that displays only one golden image. Most golden use-cases
 involve multiple related golden images, but sometimes you only need one. That's when you
