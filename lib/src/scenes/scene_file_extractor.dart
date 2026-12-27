@@ -1,9 +1,9 @@
-import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
-import 'package:flutter_test_goldens/src/png/png_metadata.dart';
+import 'package:flutter_test_goldens/src/png/open_golden_metadata.dart';
 import 'package:image/image.dart';
+import 'package:open_golden/open_golden.dart';
 import 'package:path/path.dart' as path;
 
 /// Extracts every golden image within the golden scene [sceneFile] to its own
@@ -47,11 +47,17 @@ List<File> extractSceneFileToImages(File sceneFile, {bool overwrite = true}) {
 /// Crops every golden image out of the golden scene encoded in [sceneBytes] and
 /// returns them in the order that they appear within the scene metadata.
 ///
-/// Returns an empty list if [sceneBytes] carries no golden scene metadata, which
-/// is how a regular (non-scene) PNG is distinguished from a golden scene.
+/// Returns an empty list if [sceneBytes] carries no golden scene metadata
+/// (including plain PNGs and non-golden OpenGolden scenes such as failures),
+/// which is how a regular (non-scene) PNG is distinguished from a golden scene.
 List<ExtractedGolden> extractGoldensFromSceneBytes(Uint8List sceneBytes) {
-  final sceneMetadataJson = sceneBytes.readTextMetadata()[_sceneMetadataKey];
-  if (sceneMetadataJson == null) {
+  final document = readOpenGoldenOrLegacyScene(sceneBytes);
+  if (document == null || document.sceneType != SceneType.golden) {
+    return const [];
+  }
+
+  final entries = document.goldens;
+  if (entries == null || entries.isEmpty) {
     return const [];
   }
 
@@ -60,27 +66,29 @@ List<ExtractedGolden> extractGoldensFromSceneBytes(Uint8List sceneBytes) {
     throw const FormatException("Golden scene is not a decodable PNG.");
   }
 
-  final sceneMetadata = jsonDecode(sceneMetadataJson) as Map<String, dynamic>;
-  final imagesMetadata = sceneMetadata["images"] as List<dynamic>;
-
   final goldens = <ExtractedGolden>[];
-  for (var index = 0; index < imagesMetadata.length; index += 1) {
-    final imageMetadata = imagesMetadata[index] as Map<String, dynamic>;
-    final topLeft = imageMetadata["topLeft"] as Map<String, dynamic>;
-    final size = imageMetadata["size"] as Map<String, dynamic>;
+  for (var index = 0; index < entries.length; index += 1) {
+    final entry = entries[index];
+    final bounds = entry.bounds ??
+        PixelRect(
+          x: 0,
+          y: 0,
+          width: sceneImage.width,
+          height: sceneImage.height,
+        );
 
     final goldenImage = copyCrop(
       sceneImage,
-      x: (topLeft["x"] as num).round(),
-      y: (topLeft["y"] as num).round(),
-      width: (size["width"] as num).round(),
-      height: (size["height"] as num).round(),
+      x: bounds.x,
+      y: bounds.y,
+      width: bounds.width,
+      height: bounds.height,
     );
 
     goldens.add(
       ExtractedGolden(
         order: index + 1,
-        id: imageMetadata["id"] as String,
+        id: entry.id!,
         image: goldenImage,
       ),
     );
@@ -96,8 +104,6 @@ String _extractedFileName(String sceneName, ExtractedGolden golden, int goldenCo
 }
 
 String _toSafeFileName(String id) => id.replaceAll(RegExp(r"[\\/\s]+"), "_");
-
-const _sceneMetadataKey = "flutter_test_goldens";
 
 /// A single golden image cropped out of a golden scene, along with the
 /// information needed to name its extracted file.

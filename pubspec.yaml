@@ -22,6 +22,7 @@ dependencies:
   image: ^4.5.4
   logging: ^1.3.0
   meta: ^1.15.0
+  open_golden: ^0.1.0
   path: ^1.9.0
   patterns_canvas: ^0.5.0
   platform: ^3.1.6

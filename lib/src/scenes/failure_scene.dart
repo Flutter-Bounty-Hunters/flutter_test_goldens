@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 import 'dart:math';
 import 'dart:ui' as ui;
 
@@ -6,9 +7,14 @@ import 'package:flutter/material.dart' as material;
 import 'package:flutter/widgets.dart' hide Image;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_test_goldens/src/goldens/pixel_comparisons.dart';
+import 'package:flutter_test_goldens/src/png/open_golden_metadata.dart';
 import 'package:image/image.dart';
+import 'package:open_golden/open_golden.dart';
 
 import 'package:flutter_test_goldens/flutter_test_goldens.dart';
+
+/// Gap in physical pixels between the 2x2 quadrants in a Gallery failure composite.
+const _galleryFailureQuadrantGap = 4;
 
 /// Given a [mismatch] between a golden and a screenshot, generates an image
 /// that shows the golden, the screenshot, and the differences between them.
@@ -76,8 +82,8 @@ Future<Image> paintGoldenMismatchImages(GoldenMismatch mismatch) async {
       final mismatchPercent = calculateColorMismatchPercent(goldenPixel, screenshotPixel);
       final yellowAmount = ui.lerpDouble(0.2, 1.0, mismatchPercent)!;
       failureImage.setPixel(
-        goldenWidth + x,
-        goldenHeight + y,
+        maxWidth + x,
+        maxHeight + y,
         ColorUint32.rgb((255 * yellowAmount).round(), (255 * yellowAmount).round(), 0),
       );
     }
@@ -86,9 +92,15 @@ Future<Image> paintGoldenMismatchImages(GoldenMismatch mismatch) async {
   return failureImage;
 }
 
-/// Given a [report], generates that shows all the mismatches found in the report.
-Future<(Image, FailureSceneMetadata)> paintFailureScene(WidgetTester tester, GoldenSceneReport report) async {
-  final photos = <GoldenSceneScreenshot>[];
+/// Given a [report], generates a failure scene image and its OpenGolden
+/// [SceneType.failure] metadata document describing all passes and failures.
+Future<(Image, OpenGoldenDocument)> paintFailureScene(
+  WidgetTester tester,
+  GoldenSceneReport report, {
+  OpenGoldenDocument? goldenDocument,
+  Map<String, int> tolerances = const {},
+}) async {
+  final renderedFailures = <_RenderedFailureItem>[];
 
   for (final item in report.items) {
     final mismatch = item.mismatch;
@@ -119,57 +131,87 @@ Future<(Image, FailureSceneMetadata)> paintFailureScene(WidgetTester tester, Gol
       description += " (wrong size)";
     }
 
-    photos.add(
-      GoldenSceneScreenshot(
-        item.metadata.id,
-        item.metadata.metadata.copyWith(description: description),
-        reportImage,
-        pixels,
+    final photo = GoldenSceneScreenshot(
+      item.metadata.id,
+      item.metadata.metadata.copyWith(description: description),
+      reportImage,
+      pixels,
+    );
+
+    renderedFailures.add(
+      _RenderedFailureItem(
+        item: item,
+        mismatch: mismatch,
+        photo: photo,
+        goldenWidth: golden.image.width,
+        goldenHeight: golden.image.height,
+        candidateWidth: candidate.image.width,
+        candidateHeight: candidate.image.height,
       ),
     );
   }
 
-  // for (final missingCandidate in report.missingCandidates) {
-  //   // TODO: Figure out why using missingCandidate.golden!.pngBytes causes an "Invalid image data" error.
-  //   final image = await _convertImagePackageToUiImage(missingCandidate.golden!.image);
-  //   final pixels = (await image.toByteData(format: ui.ImageByteFormat.png))!.buffer.asUint8List();
-  //   photos.add(
-  //     GoldenSceneScreenshot(
-  //       missingCandidate.golden!.id,
-  //       missingCandidate.golden!.metadata.copyWith(
-  //         description: "${missingCandidate.golden!.metadata.description} (missing candidate)",
-  //       ),
-  //       missingCandidate.golden!.image,
-  //       pixels,
-  //     ),
-  //   );
-  // }
-
-  // for (final extraCandidate in report.extraCandidates) {
-  //   photos.add(
-  //     GoldenSceneScreenshot(
-  //       extraCandidate.screenshot!.id,
-  //       extraCandidate.screenshot!.metadata.copyWith(
-  //         description: "${extraCandidate.screenshot!.metadata.description} (extra candidate)",
-  //       ),
-  //       extraCandidate.screenshot!.image,
-  //       extraCandidate.screenshot!.pngBytes,
-  //     ),
-  //   );
-  // }
-
-  return _layoutFailureScene(tester, report, photos);
+  return _layoutFailureScene(
+    tester,
+    report,
+    renderedFailures,
+    goldenDocument: goldenDocument,
+    tolerances: tolerances,
+  );
 }
 
-/// Generates a single image that shows all the golden failures.
-Future<(Image, FailureSceneMetadata)> _layoutFailureScene(
+/// Builds an OpenGolden [SceneType.failure] document for a standalone 2x2
+/// failure image (such as a per-photo `Timeline` failure PNG), where the 4
+/// quadrants sit at `(0, 0)`, `(maxWidth, 0)`, `(0, maxHeight)`, and
+/// `(maxWidth, maxHeight)`.
+OpenGoldenDocument buildSingleFailureDocument({
+  required String sceneDescription,
+  required GoldenMismatch mismatch,
+  required double devicePixelRatio,
+  OpenGoldenDocument? goldenDocument,
+  int tolerancePx = 0,
+}) {
+  final golden = mismatch.golden!;
+  final candidate = mismatch.screenshot!;
+  final entry = _buildMismatchFailureEntry(
+    id: golden.id,
+    description: golden.metadata.description,
+    mismatch: mismatch,
+    originX: 0,
+    originY: 0,
+    goldenWidth: golden.image.width,
+    goldenHeight: golden.image.height,
+    candidateWidth: candidate.image.width,
+    candidateHeight: candidate.image.height,
+    gap: 0,
+    goldenDocument: goldenDocument,
+    tolerancePx: tolerancePx,
+  );
+
+  return OpenGoldenDocument(
+    sceneType: SceneType.failure,
+    description: sceneDescription,
+    generator: openGoldenGenerator,
+    environment: Environment(
+      hostOs: Platform.operatingSystem,
+      devicePixelRatio: devicePixelRatio,
+    ),
+    failures: [entry],
+  );
+}
+
+/// Generates a single image that shows all the golden failures along with its
+/// OpenGolden [SceneType.failure] metadata document.
+Future<(Image, OpenGoldenDocument)> _layoutFailureScene(
   WidgetTester tester,
   GoldenSceneReport report,
-  List<GoldenSceneScreenshot> images,
-) async {
+  List<_RenderedFailureItem> renderedFailures, {
+  OpenGoldenDocument? goldenDocument,
+  Map<String, int> tolerances = const {},
+}) async {
   final renderablePhotos = <GoldenSceneScreenshot, GlobalKey>{};
-  for (final photo in images) {
-    renderablePhotos[photo] = GlobalKey();
+  for (final rendered in renderedFailures) {
+    renderablePhotos[rendered.photo] = GlobalKey();
   }
 
   final layout = RowSceneLayout(
@@ -213,22 +255,218 @@ Future<(Image, FailureSceneMetadata)> _layoutFailureScene(
     order: ChannelOrder.rgba,
   );
 
-  // Lookup and return metadata for the position and size of each failure image
-  // within the scene.
-  final metadata = FailureSceneMetadata(
-    description: report.metadata.description,
-    images: [
-      for (final golden in renderablePhotos.keys)
-        FailureImageMetadata(
-          id: golden.id,
-          topLeft:
-              (renderablePhotos[golden]!.currentContext!.findRenderObject() as RenderBox).localToGlobal(Offset.zero),
-          size: renderablePhotos[golden]!.currentContext!.size!,
+  final sceneRenderObject = sceneKey.currentContext!.findRenderObject();
+
+  final passes = <ImageEntry>[
+    for (final item in report.items)
+      if (item.status == GoldenTestStatus.success)
+        ImageEntry(
+          id: item.metadata.id,
+          description: item.metadata.metadata.description,
+          environment: Environment(
+            simulatedPlatform: targetPlatformToOpenGolden(item.metadata.metadata.simulatedPlatform),
+          ),
         ),
-    ],
+  ];
+
+  final failures = <FailureEntry>[
+    for (final rendered in renderedFailures)
+      () {
+        final photoKey = renderablePhotos[rendered.photo]!;
+        final origin = (photoKey.currentContext!.findRenderObject() as RenderBox).localToGlobal(
+          Offset.zero,
+          ancestor: sceneRenderObject,
+        );
+        return _buildMismatchFailureEntry(
+          id: rendered.item.metadata.id,
+          description: rendered.item.metadata.metadata.description,
+          mismatch: rendered.mismatch,
+          originX: origin.dx.round(),
+          originY: origin.dy.round(),
+          goldenWidth: rendered.goldenWidth,
+          goldenHeight: rendered.goldenHeight,
+          candidateWidth: rendered.candidateWidth,
+          candidateHeight: rendered.candidateHeight,
+          gap: _galleryFailureQuadrantGap,
+          goldenDocument: goldenDocument,
+          tolerancePx: tolerances[rendered.item.metadata.id] ?? 0,
+        );
+      }(),
+    for (final missing in report.missingCandidates)
+      FailureEntry(
+        id: missing.golden!.id,
+        description: missing.golden!.metadata.description,
+        reason: FailureReason.missingCandidate,
+        message: missing.describe,
+      ),
+    for (final extra in report.extraCandidates)
+      FailureEntry(
+        id: extra.screenshot!.id,
+        description: extra.screenshot!.metadata.description,
+        reason: FailureReason.extraCandidate,
+        message: extra.describe,
+      ),
+  ];
+
+  final document = OpenGoldenDocument(
+    sceneType: SceneType.failure,
+    description: report.metadata.description,
+    generator: openGoldenGenerator,
+    environment: Environment(
+      hostOs: Platform.operatingSystem,
+      devicePixelRatio: tester.view.devicePixelRatio,
+    ),
+    passes: passes.isNotEmpty ? passes : null,
+    failures: failures.isNotEmpty ? failures : null,
   );
 
-  return (failureImage, metadata);
+  return (failureImage, document);
+}
+
+FailureEntry _buildMismatchFailureEntry({
+  required String id,
+  required String description,
+  required GoldenMismatch mismatch,
+  required int originX,
+  required int originY,
+  required int goldenWidth,
+  required int goldenHeight,
+  required int candidateWidth,
+  required int candidateHeight,
+  required int gap,
+  required OpenGoldenDocument? goldenDocument,
+  required int tolerancePx,
+}) {
+  final maxWidth = max(goldenWidth, candidateWidth);
+  final maxHeight = max(goldenHeight, candidateHeight);
+
+  final goldenBounds = PixelRect(
+    x: originX,
+    y: originY,
+    width: goldenWidth,
+    height: goldenHeight,
+  );
+  final candidateBounds = PixelRect(
+    x: originX + maxWidth + gap,
+    y: originY,
+    width: candidateWidth,
+    height: candidateHeight,
+  );
+  final diffAbsoluteBounds = PixelRect(
+    x: originX,
+    y: originY + maxHeight + gap,
+    width: maxWidth,
+    height: maxHeight,
+  );
+  final diffRelativeBounds = PixelRect(
+    x: originX + maxWidth + gap,
+    y: originY + maxHeight + gap,
+    width: maxWidth,
+    height: maxHeight,
+  );
+
+  final goldenEnvironment = _resolveGoldenEnvironment(
+    id: id,
+    goldenDocument: goldenDocument,
+    fallbackPlatform: mismatch.golden!.metadata.simulatedPlatform,
+  );
+  final candidateEnvironment = Environment(
+    hostOs: Platform.operatingSystem,
+    simulatedPlatform: targetPlatformToOpenGolden(mismatch.screenshot!.metadata.simulatedPlatform),
+  );
+
+  if (mismatch is PixelGoldenMismatch) {
+    final totalPixels = mismatch.totalPixelCount;
+    final tolerance = totalPixels > 0 ? (tolerancePx / totalPixels).clamp(0.0, 1.0) : null;
+    return FailureEntry(
+      id: id,
+      description: description,
+      reason: FailureReason.pixelMismatch,
+      diffPixels: mismatch.mismatchPixelCount,
+      totalPixels: totalPixels,
+      diffRatio: mismatch.percent.clamp(0.0, 1.0),
+      tolerance: tolerance,
+      message: mismatch.describe,
+      golden: ImageEntry(bounds: goldenBounds, environment: goldenEnvironment),
+      candidate: ImageEntry(bounds: candidateBounds, environment: candidateEnvironment),
+      diffAbsolute: ImageEntry(bounds: diffAbsoluteBounds),
+      diffRelative: ImageEntry(bounds: diffRelativeBounds),
+    );
+  }
+
+  if (mismatch is WrongSizeGoldenMismatch) {
+    return FailureEntry(
+      id: id,
+      description: description,
+      reason: FailureReason.sizeMismatch,
+      expectedSize: PixelSize(width: goldenWidth, height: goldenHeight),
+      actualSize: PixelSize(width: candidateWidth, height: candidateHeight),
+      message: mismatch.describe,
+      golden: ImageEntry(bounds: goldenBounds, environment: goldenEnvironment),
+      candidate: ImageEntry(bounds: candidateBounds, environment: candidateEnvironment),
+      diffAbsolute: ImageEntry(bounds: diffAbsoluteBounds),
+      diffRelative: ImageEntry(bounds: diffRelativeBounds),
+    );
+  }
+
+  return FailureEntry(
+    id: id,
+    description: description,
+    reason: FailureReason.other,
+    message: mismatch.describe,
+    golden: ImageEntry(bounds: goldenBounds, environment: goldenEnvironment),
+    candidate: ImageEntry(bounds: candidateBounds, environment: candidateEnvironment),
+    diffAbsolute: ImageEntry(bounds: diffAbsoluteBounds),
+    diffRelative: ImageEntry(bounds: diffRelativeBounds),
+  );
+}
+
+Environment _resolveGoldenEnvironment({
+  required String id,
+  required OpenGoldenDocument? goldenDocument,
+  required TargetPlatform fallbackPlatform,
+}) {
+  if (goldenDocument != null) {
+    final goldens = goldenDocument.goldens;
+    if (goldens != null) {
+      for (final entry in goldens) {
+        if (entry.id == id) {
+          final effective = goldenDocument.effectiveEnvironmentFor(entry);
+          if (effective != null) {
+            return effective;
+          }
+          break;
+        }
+      }
+    }
+    if (goldenDocument.environment != null) {
+      return goldenDocument.environment!;
+    }
+  }
+
+  return Environment(
+    simulatedPlatform: targetPlatformToOpenGolden(fallbackPlatform),
+  );
+}
+
+class _RenderedFailureItem {
+  const _RenderedFailureItem({
+    required this.item,
+    required this.mismatch,
+    required this.photo,
+    required this.goldenWidth,
+    required this.goldenHeight,
+    required this.candidateWidth,
+    required this.candidateHeight,
+  });
+
+  final GoldenReport item;
+  final GoldenMismatch mismatch;
+  final GoldenSceneScreenshot photo;
+  final int goldenWidth;
+  final int goldenHeight;
+  final int candidateWidth;
+  final int candidateHeight;
 }
 
 /// Generates a single image that shows the golden, the candidate, and the
@@ -242,7 +480,7 @@ Future<Image> _layoutGoldenFailure({
 }) async {
   final maxWidth = max(golden.width, candidate.width);
   final maxHeight = max(golden.height, candidate.height);
-  const gap = 4;
+  const gap = _galleryFailureQuadrantGap;
 
   final image = Image(
     width: maxWidth * 2 + gap,
@@ -468,73 +706,6 @@ class GoldenFailurePhoto {
   final Image pixels;
 }
 
-class FailureSceneMetadata {
-  static FailureSceneMetadata fromJson(Map<String, dynamic> json) {
-    return FailureSceneMetadata(
-      description: json["description"] ?? "",
-      images: [
-        for (final photoJson in (json["images"] as List<dynamic>)) //
-          FailureImageMetadata.fromJson(photoJson),
-      ],
-    );
-  }
-
-  const FailureSceneMetadata({
-    required this.description,
-    required this.images,
-  });
-
-  final String description;
-  final List<FailureImageMetadata> images;
-
-  Map<String, dynamic> toJson() {
-    return {
-      "description": description,
-      "images": images.map((photo) => photo.toJson()).toList(),
-    };
-  }
-}
-
-class FailureImageMetadata {
-  static FailureImageMetadata fromJson(Map<String, dynamic> json) {
-    return FailureImageMetadata(
-      id: json["id"],
-      topLeft: ui.Offset(
-        (json["topLeft"]["x"] as num).toDouble(),
-        (json["topLeft"]["y"] as num).toDouble(),
-      ),
-      size: ui.Size(
-        (json["size"]["width"] as num).toDouble(),
-        (json["size"]["height"] as num).toDouble(),
-      ),
-    );
-  }
-
-  FailureImageMetadata({
-    required this.id,
-    required this.topLeft,
-    required this.size,
-  });
-
-  final String id;
-  final ui.Offset topLeft;
-  final ui.Size size;
-
-  Map<String, dynamic> toJson() {
-    return {
-      "id": id,
-      "topLeft": {
-        "x": topLeft.dx,
-        "y": topLeft.dy,
-      },
-      "size": {
-        "width": size.width,
-        "height": size.height,
-      },
-    };
-  }
-}
-
 Widget _itemDecorator(
   BuildContext context,
   GoldenScreenshotMetadata metadata,
@@ -554,7 +725,9 @@ Widget _itemDecorator(
               Expanded(child: Text('Candidate')),
             ],
           ),
-          content,
+          PixelSnapCenter(
+            child: content,
+          ),
           PixelSnapRow(
             children: [
               Expanded(child: Text('Absolute Diff')),
