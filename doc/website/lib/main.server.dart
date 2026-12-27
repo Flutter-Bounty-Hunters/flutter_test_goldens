@@ -8,7 +8,6 @@ import 'package:jaspr/dom.dart';
 import 'package:jaspr/server.dart';
 import 'package:jaspr_content/components/callout.dart';
 import 'package:jaspr_content/components/code_block.dart';
-import 'package:jaspr_content/components/github_button.dart';
 import 'package:jaspr_content/components/header.dart';
 import 'package:jaspr_content/components/image.dart';
 import 'package:jaspr_content/components/sidebar.dart';
@@ -17,6 +16,7 @@ import 'package:jaspr_content/jaspr_content.dart';
 import 'package:jaspr_content/theme.dart';
 
 import 'components/docs_footer.dart';
+import 'components/github_icon_button.dart';
 import 'components/header_link.dart';
 import 'grammars/code_grammars.dart';
 import 'layouts/goldens_docs_layout.dart';
@@ -59,10 +59,12 @@ void main() {
               ),
               const HeaderLink(
                 label: 'Sponsor',
-                href: 'https://flutterbountyhunters.com',
+                href: 'https://github.com/sponsors/matthew-carroll',
+              ),
+              const GitHubIconButton(
+                href: 'https://github.com/Flutter-Bounty-Hunters/flutter_test_goldens',
               ),
               const ThemeToggle(),
-              const GitHubButton(repo: 'Flutter-Bounty-Hunters/flutter_test_goldens'),
             ],
           ),
           sidebar: Sidebar(

@@ -10,8 +10,6 @@ import 'package:jaspr_content/components/_internal/code_block_copy_button.dart'
     deferred as _code_block_copy_button;
 import 'package:jaspr_content/components/_internal/zoomable_image.dart'
     deferred as _zoomable_image;
-import 'package:jaspr_content/components/github_button.dart'
-    deferred as _github_button;
 import 'package:jaspr_content/components/sidebar_toggle_button.dart'
     deferred as _sidebar_toggle_button;
 import 'package:jaspr_content/components/theme_toggle.dart'
@@ -53,13 +51,6 @@ Map<String, ClientLoader> _$clients() => {
     loader: _zoomable_image.loadLibrary,
     libraryId: kDebugMode
         ? 'package:jaspr_content/components/_internal/zoomable_image.dart'
-        : null,
-  ),
-  'jaspr_content:github_button': ClientLoader(
-    (p) => _github_button.GitHubButton(repo: p.get<String>('repo')),
-    loader: _github_button.loadLibrary,
-    libraryId: kDebugMode
-        ? 'package:jaspr_content/components/github_button.dart'
         : null,
   ),
   'jaspr_content:sidebar_toggle_button': ClientLoader(
