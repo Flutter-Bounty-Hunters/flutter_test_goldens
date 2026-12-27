@@ -1,4 +1,3 @@
-import 'dart:convert';
 import 'dart:io';
 import 'dart:ui' as ui;
 
@@ -14,12 +13,13 @@ import 'package:flutter_test_goldens/src/goldens/golden_rendering.dart';
 import 'package:flutter_test_goldens/src/goldens/golden_scenes.dart';
 import 'package:flutter_test_goldens/src/test_runner/test_run_reporter.dart';
 import 'package:flutter_test_goldens/src/logging.dart';
-import 'package:flutter_test_goldens/src/png/png_metadata.dart';
+import 'package:flutter_test_goldens/src/png/open_golden_metadata.dart';
 import 'package:flutter_test_goldens/src/scenes/failure_scene.dart';
 import 'package:flutter_test_goldens/src/scenes/golden_scene.dart';
 import 'package:flutter_test_goldens/src/scenes/golden_scene_report_printer.dart';
 import 'package:flutter_test_goldens/src/scenes/scene_layout.dart';
 import 'package:image/image.dart';
+import 'package:open_golden/open_golden.dart';
 import 'package:path/path.dart' as path;
 
 /// A golden builder that builds independent widget tree UIs and then either
@@ -502,9 +502,14 @@ Image.memory(
     FtgLog.pipeline.finer("Writing updated golden scene to file");
     final goldenFile = File(_goldenFilePath());
     var pngData = goldenFile.readAsBytesSync();
-    pngData = pngData.copyWithTextMetadata(
-      "flutter_test_goldens",
-      const JsonEncoder().convert(sceneMetadata.toJson()),
+    pngData = writeOpenGoldenScene(
+      pngData,
+      sceneMetadata.toOpenGoldenDocument(
+        environment: Environment(
+          hostOs: Platform.operatingSystem,
+          devicePixelRatio: tester.view.devicePixelRatio,
+        ),
+      ),
     );
     goldenFile.writeAsBytesSync(pngData);
   }
@@ -582,24 +587,19 @@ Image.memory(
       // TODO: report error in structured way.
       throw Exception("Can't compare goldens. Golden file doesn't exist: ${goldenFile.path}");
     }
-    final goldenCollection = extractGoldenCollectionFromSceneFile(goldenFile);
-
-    // Extract scene metadata from the existing golden file.
-    final scenePngBytes = goldenFile.readAsBytesSync();
-    final pngText = scenePngBytes.readTextMetadata();
-    final sceneJsonText = pngText["flutter_test_goldens"];
-    if (sceneJsonText == null) {
-      throw Exception("Golden image is missing scene metadata: ${goldenFile.path}");
-    }
-    final sceneJson = JsonDecoder().convert(sceneJsonText);
-    final metadata = GoldenSceneMetadata.fromJson(sceneJson);
+    final (
+      metadata: metadata,
+      document: goldenDocument,
+      screenshots: goldenCollection,
+    ) = readGoldenSceneFromFile(goldenFile);
 
     // Compare goldens in the scene.
     FtgLog.pipeline.fine("Comparing goldens and screenshots");
+    final tolerances = _requests.map((id, request) => MapEntry(id, request.tolerancePx));
     final mismatches = compareGoldenCollections(
       goldenCollection,
       ScreenshotCollection(candidateCollection),
-      tolerances: _requests.map((id, request) => MapEntry(id, request.tolerancePx)),
+      tolerances: tolerances,
     );
 
     final items = <GoldenReport>[];
@@ -688,13 +688,15 @@ Image.memory(
     );
 
     await tester.runAsync(() async {
-      final (failureImage, metadata) = await paintFailureScene(tester, report);
-
-      Uint8List pngData = encodePng(failureImage);
-      pngData = pngData.copyWithTextMetadata(
-        "flutter_test_goldens_failure",
-        const JsonEncoder().convert(metadata.toJson()),
+      final (failureImage, failureDocument) = await paintFailureScene(
+        tester,
+        report,
+        goldenDocument: goldenDocument,
+        tolerances: tolerances,
       );
+
+      Uint8List pngData = Uint8List.fromList(encodePng(failureImage));
+      pngData = writeOpenGoldenScene(pngData, failureDocument);
 
       failureFile.writeAsBytesSync(pngData);
     });

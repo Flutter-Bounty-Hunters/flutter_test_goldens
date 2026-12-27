@@ -1,6 +1,6 @@
-import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
+import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart' hide Image;
@@ -15,12 +15,14 @@ import 'package:flutter_test_goldens/src/goldens/golden_scenes.dart';
 import 'package:flutter_test_goldens/src/goldens/pixel_comparisons.dart';
 import 'package:flutter_test_goldens/src/test_runner/test_run_reporter.dart';
 import 'package:flutter_test_goldens/src/logging.dart';
-import 'package:flutter_test_goldens/src/png/png_metadata.dart';
+import 'package:flutter_test_goldens/src/png/open_golden_metadata.dart';
+import 'package:flutter_test_goldens/src/scenes/failure_scene.dart';
 import 'package:flutter_test_goldens/src/scenes/golden_scene_report_printer.dart';
 import 'package:flutter_test_goldens/src/scenes/golden_scene.dart';
 import 'package:flutter_test_goldens/src/scenes/scene_layout.dart';
 import 'package:golden_bricks/golden_bricks.dart';
 import 'package:image/image.dart' hide Color;
+import 'package:open_golden/open_golden.dart';
 import 'package:path/path.dart' as path;
 
 /// A golden builder that takes screenshots over a period of time and
@@ -56,6 +58,7 @@ class Timeline {
 
   _TimelineSetup? _setup;
   final _steps = <Object>[];
+  final _usedPhotoIds = <String>{};
 
   /// Setup the scene before taking any photos.
   ///
@@ -133,7 +136,9 @@ class Timeline {
       throw Exception("Can't take a photo before setup. Please call setup() or setupWithPump()");
     }
 
+    final id = deduplicateEntryId(description, _usedPhotoIds);
     _steps.add(_TimelinePhotoRequest(
+      id,
       boundsFinder ?? find.byType(GoldenImageBounds),
       description,
       tolerancePx: tolerancePx,
@@ -257,6 +262,8 @@ class Timeline {
     FtgLog.pipeline.info("Running any given setup delegate before running steps.");
     await _setup!.setupDelegate(tester);
 
+    final photoDescriptionsById = <String, String>{};
+
     // Take photos and modify scene over time.
     for (int i = 0; i < _steps.length; i += 1) {
       final step = _steps[i];
@@ -278,8 +285,9 @@ class Timeline {
               "Failed to find a render object for photo '${step.description}', using finder '${step.photoBoundsFinder}'",
         );
 
+        photoDescriptionsById[step.id] = step.description;
         await tester.runAsync(() async {
-          await camera.takePhoto(step.description, step.photoBoundsFinder);
+          await camera.takePhoto(step.id, step.photoBoundsFinder);
         });
 
         continue;
@@ -297,15 +305,9 @@ class Timeline {
         final byteData = (await photo.pixels.toByteData(format: ui.ImageByteFormat.png))!;
 
         final candidate = GoldenSceneScreenshot(
-          // FIXME: When I refactored image modeling to become FlutterScreenshot and GoldenImage, I changed
-          //        how IDs and descriptions were stored. The new structure worked fine for Galleries, where
-          //        we already had an ID and a description. But timeline didn't appear to have an explicit
-          //        ID for a given screenshot, so I gave the description as the "photo ID", which is why it's
-          //        now used in 2 places here. We should probably create a first-class concept of an ID for
-          //        a given timeline screenshot (independent from step index).
           photo.id,
           GoldenScreenshotMetadata(
-            description: photo.id,
+            description: photoDescriptionsById[photo.id] ?? photo.id,
             simulatedPlatform: photo.simulatedPlatform,
           ),
           decodePng(byteData.buffer.asUint8List())!,
@@ -424,9 +426,14 @@ class Timeline {
 
     final goldenFile = File(_goldenFilePath());
     var pngData = goldenFile.readAsBytesSync();
-    pngData = pngData.copyWithTextMetadata(
-      "flutter_test_goldens",
-      JsonEncoder().convert(sceneMetadata.toJson()),
+    pngData = writeOpenGoldenScene(
+      pngData,
+      sceneMetadata.toOpenGoldenDocument(
+        environment: Environment(
+          hostOs: Platform.operatingSystem,
+          devicePixelRatio: tester.view.devicePixelRatio,
+        ),
+      ),
     );
     goldenFile.writeAsBytesSync(pngData);
   }
@@ -458,7 +465,11 @@ class Timeline {
       // TODO: report error in structured way.
       throw Exception("Can't compare goldens. Golden file doesn't exist: ${goldenFile.path}");
     }
-    final goldenCollection = extractGoldenCollectionFromSceneFile(goldenFile);
+    final (
+      metadata: _,
+      document: goldenDocument,
+      screenshots: goldenCollection,
+    ) = readGoldenSceneFromFile(goldenFile);
 
     FtgLog.pipeline.fine("Extracting golden collection from current widget tree (screenshots).");
     late final ScreenshotCollection screenshotCollection;
@@ -469,7 +480,7 @@ class Timeline {
     FtgLog.pipeline.fine("Comparing goldens and screenshots");
     final tolerances = <String, int>{
       for (final step in _steps)
-        if (step is _TimelinePhotoRequest) step.description: step.tolerancePx,
+        if (step is _TimelinePhotoRequest) step.id: step.tolerancePx,
     };
     final mismatches = compareGoldenCollections(
       goldenCollection,
@@ -557,16 +568,26 @@ class Timeline {
               final mismatchPercent = calculateColorMismatchPercent(goldenPixel, screenshotPixel);
               final yellowAmount = ui.lerpDouble(0.2, 1.0, mismatchPercent)!;
               failureImage.setPixel(
-                goldenWidth + x,
-                goldenHeight + y,
+                maxWidth + x,
+                maxHeight + y,
                 ColorUint32.rgb((255 * yellowAmount).round(), (255 * yellowAmount).round(), 0),
               );
             }
           }
 
+          final failureDocument = buildSingleFailureDocument(
+            sceneDescription: _description,
+            mismatch: mismatch,
+            devicePixelRatio: tester.view.devicePixelRatio,
+            goldenDocument: goldenDocument,
+            tolerancePx: tolerances[mismatch.golden!.id] ?? 0,
+          );
+
           final failureFilePath = "${failureDirectory.path}/failure_${_fileName}_${mismatch.golden!.id}.png";
           failureFilePathsByGoldenId[mismatch.golden!.id] = failureFilePath;
-          await encodePngFile(failureFilePath, failureImage);
+          var pngBytes = Uint8List.fromList(encodePng(failureImage));
+          pngBytes = writeOpenGoldenScene(pngBytes, failureDocument);
+          File(failureFilePath).writeAsBytesSync(pngBytes);
         });
       }
 
@@ -682,8 +703,9 @@ typedef TimelineSetupDelegate = Future<void> Function(WidgetTester tester);
 typedef TimelineSetupBuilder = Widget Function();
 
 class _TimelinePhotoRequest {
-  const _TimelinePhotoRequest(this.photoBoundsFinder, this.description, {this.tolerancePx = 0});
+  const _TimelinePhotoRequest(this.id, this.photoBoundsFinder, this.description, {this.tolerancePx = 0});
 
+  final String id;
   final Finder photoBoundsFinder;
   final String description;
 

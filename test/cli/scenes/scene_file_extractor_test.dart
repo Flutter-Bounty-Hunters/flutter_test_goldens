@@ -3,9 +3,9 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:flutter_test_goldens/src/png/png_metadata.dart';
 import 'package:flutter_test_goldens/src/scenes/scene_file_extractor.dart';
 import 'package:image/image.dart';
+import 'package:open_golden/open_golden.dart';
 import 'package:path/path.dart' as path;
 
 void main() {
@@ -33,6 +33,53 @@ void main() {
         expect([secondGolden.width, secondGolden.height], [5, 4]);
         expect(_colorAt(secondGolden, 0, 0), [0, 0, 255]);
         expect(_colorAt(secondGolden, 4, 3), [0, 0, 255]);
+      });
+
+      test("uses full canvas when single OpenGolden entry omits bounds", () {
+        final image = Image(width: 4, height: 3);
+        _fillRegion(image, left: 0, top: 0, width: 4, height: 3, red: 0, green: 255, blue: 0);
+        final pngBytes = OpenGolden.write(
+          Uint8List.fromList(encodePng(image)),
+          const OpenGoldenDocument(
+            sceneType: SceneType.golden,
+            goldens: [ImageEntry(id: "full")],
+          ),
+        );
+
+        final goldens = extractGoldensFromSceneBytes(pngBytes);
+
+        expect(goldens.length, 1);
+        expect(goldens.single.id, "full");
+        expect([goldens.single.image.width, goldens.single.image.height], [4, 3]);
+        expect(_colorAt(goldens.single.image, 0, 0), [0, 255, 0]);
+      });
+
+      test("returns nothing for an OpenGolden failure scene", () {
+        final failurePng = OpenGolden.write(
+          _plainPngBytes(),
+          const OpenGoldenDocument(
+            sceneType: SceneType.failure,
+            failures: [
+              FailureEntry(
+                id: "first",
+                reason: FailureReason.pixelMismatch,
+              ),
+            ],
+          ),
+        );
+
+        expect(extractGoldensFromSceneBytes(failurePng), isEmpty);
+      });
+
+      test("falls back to legacy flutter_test_goldens metadata", () {
+        final goldens = extractGoldensFromSceneBytes(_legacyTwoGoldenSceneBytes());
+
+        expect(goldens.map((golden) => golden.order), [1, 2]);
+        expect(goldens.map((golden) => golden.id), ["first", "second"]);
+        expect([goldens[0].image.width, goldens[0].image.height], [3, 2]);
+        expect(_colorAt(goldens[0].image, 0, 0), [255, 0, 0]);
+        expect([goldens[1].image.width, goldens[1].image.height], [5, 4]);
+        expect(_colorAt(goldens[1].image, 0, 0), [0, 0, 255]);
       });
 
       test("returns nothing for a PNG without scene metadata", () {
@@ -79,11 +126,57 @@ void main() {
 
 /// Builds a golden scene PNG that contains two differently sized goldens: a
 /// 3x2 red golden with ID "first" at (0, 0), and a 5x4 blue golden with ID
-/// "second" at (3, 1).
-///
-/// The goldens use different sizes, and the second golden sits at a non-zero
-/// top-left offset, to stress the cropping logic beyond trivial 1x1 regions.
+/// "second" at (3, 1), encoded with OpenGolden metadata.
 Uint8List _twoGoldenSceneBytes() {
+  final pngBytes = _twoGoldenRawPngBytes();
+  const document = OpenGoldenDocument(
+    sceneType: SceneType.golden,
+    description: "Test Scene",
+    goldens: [
+      ImageEntry(
+        id: "first",
+        description: "first",
+        bounds: PixelRect(x: 0, y: 0, width: 3, height: 2),
+        environment: Environment(simulatedPlatform: "android"),
+      ),
+      ImageEntry(
+        id: "second",
+        description: "second",
+        bounds: PixelRect(x: 3, y: 1, width: 5, height: 4),
+        environment: Environment(simulatedPlatform: "android"),
+      ),
+    ],
+  );
+
+  return OpenGolden.write(pngBytes, document);
+}
+
+/// Builds the same two-golden scene PNG using the legacy `"flutter_test_goldens"`
+/// iTXt chunk format to verify backward-compatible reading.
+Uint8List _legacyTwoGoldenSceneBytes() {
+  final pngBytes = _twoGoldenRawPngBytes();
+  final legacyMetadata = {
+    "description": "Test Scene",
+    "images": [
+      {
+        "id": "first",
+        "metadata": {"description": "first", "simulatedPlatform": "android"},
+        "topLeft": {"x": 0, "y": 0},
+        "size": {"width": 3, "height": 2},
+      },
+      {
+        "id": "second",
+        "metadata": {"description": "second", "simulatedPlatform": "android"},
+        "topLeft": {"x": 3, "y": 1},
+        "size": {"width": 5, "height": 4},
+      },
+    ],
+  };
+
+  return _insertRawITXtChunk(pngBytes, "flutter_test_goldens", jsonEncode(legacyMetadata));
+}
+
+Uint8List _twoGoldenRawPngBytes() {
   const firstWidth = 3;
   const firstHeight = 2;
   const secondLeft = firstWidth;
@@ -107,34 +200,7 @@ Uint8List _twoGoldenSceneBytes() {
     blue: 255,
   );
 
-  final sceneMetadata = {
-    "description": "Test Scene",
-    "images": [
-      _goldenMetadata(id: "first", left: 0, top: 0, width: firstWidth, height: firstHeight),
-      _goldenMetadata(id: "second", left: secondLeft, top: secondTop, width: secondWidth, height: secondHeight),
-    ],
-  };
-
-  final pngBytes = Uint8List.fromList(encodePng(sceneImage));
-  return pngBytes.copyWithTextMetadata("flutter_test_goldens", jsonEncode(sceneMetadata));
-}
-
-Map<String, dynamic> _goldenMetadata({
-  required String id,
-  required int left,
-  required int top,
-  required int width,
-  required int height,
-}) {
-  return {
-    "id": id,
-    "metadata": {
-      "description": id,
-      "simulatedPlatform": "android",
-    },
-    "topLeft": {"x": left, "y": top},
-    "size": {"width": width, "height": height},
-  };
+  return Uint8List.fromList(encodePng(sceneImage));
 }
 
 void _fillRegion(
@@ -164,4 +230,55 @@ Uint8List _plainPngBytes() {
 List<num> _colorAt(Image image, int x, int y) {
   final pixel = image.getPixel(x, y);
   return [pixel.r, pixel.g, pixel.b];
+}
+
+/// Test-only helper to construct a legacy uncompressed PNG `iTXt` chunk before `IEND`.
+Uint8List _insertRawITXtChunk(Uint8List pngBytes, String keyword, String text) {
+  final out = BytesBuilder(copy: false);
+  out.add(Uint8List.sublistView(pngBytes, 0, 8));
+
+  var offset = 8;
+  while (offset + 12 <= pngBytes.length) {
+    final length = ByteData.sublistView(pngBytes, offset, offset + 4).getUint32(0);
+    final type = ascii.decode(Uint8List.sublistView(pngBytes, offset + 4, offset + 8));
+    if (type == 'IEND') {
+      final chunkData = BytesBuilder()
+        ..add(ascii.encode(keyword))
+        ..addByte(0) // null after keyword
+        ..addByte(0) // uncompressed
+        ..addByte(0) // compression method
+        ..addByte(0) // empty languageTag
+        ..addByte(0) // empty translatedKeyword
+        ..add(utf8.encode(text));
+      final dataBytes = chunkData.toBytes();
+      final typeBytes = ascii.encode('iTXt');
+
+      final lenBytes = ByteData(4)..setUint32(0, dataBytes.length);
+      final crcInput = BytesBuilder()
+        ..add(typeBytes)
+        ..add(dataBytes);
+      final crcBytes = ByteData(4)..setUint32(0, _crc32(crcInput.toBytes()));
+
+      out
+        ..add(lenBytes.buffer.asUint8List())
+        ..add(typeBytes)
+        ..add(dataBytes)
+        ..add(crcBytes.buffer.asUint8List());
+    }
+    out.add(Uint8List.sublistView(pngBytes, offset, offset + 12 + length));
+    offset += 12 + length;
+  }
+
+  return out.toBytes();
+}
+
+int _crc32(Uint8List bytes) {
+  var crc = 0xFFFFFFFF;
+  for (final byte in bytes) {
+    crc ^= byte;
+    for (var i = 0; i < 8; i += 1) {
+      crc = (crc & 1) != 0 ? (0xEDB88320 ^ (crc >>> 1)) : (crc >>> 1);
+    }
+  }
+  return (crc ^ 0xFFFFFFFF) & 0xFFFFFFFF;
 }
